@@ -4,15 +4,11 @@ CLI helper to fetch the **latest Meshtastic alpha prerelease** (default), downlo
 `firmware-rak_wismeshtag-<version>.uf2`
 
 ## Requirements
-- Python 3.8+
-- `pip install requests`
+- Python 3.8+ (stdlib only; no external deps)
 
 ## Install
-```bash
+```
 chmod +x meshtastic_latest_wismeshtag.py
-# optional
-python3 -m venv .venv && . .venv/bin/activate
-pip install --upgrade pip requests
 ```
 
 ## Usage
@@ -29,12 +25,18 @@ pip install --upgrade pip requests
 # custom output path
 ./meshtastic_latest_wismeshtag.py --out /path/to/wismeshtag.uf2
 
-# avoid rate limits (or set env GITHUB_TOKEN)
+# avoid API rate limits (or set env GITHUB_TOKEN)
 ./meshtastic_latest_wismeshtag.py --token "$GITHUB_TOKEN"
 
 # dry run (no download/write)
 ./meshtastic_latest_wismeshtag.py --dry-run
 ```
+
+## Flashing the WisMeshTag (DFU / UF2 drag-and-drop)
+1. Connect the device via USB.
+2. **Press the rear button twice** to enter DFU/UF2 bootloader mode.
+3. A mass-storage device (WisMesh) will enumerate.
+4. Drag the generated `firmware-rak_wismeshtag-<version>.uf2` onto that disk.
 
 ## Verify
 ```bash

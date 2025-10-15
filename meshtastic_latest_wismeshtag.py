@@ -4,20 +4,18 @@ meshtastic_latest_wismeshtag.py
 Fetch the latest *alpha* (pre-release) Meshtastic firmware release (by default),
 download the nRF52840 ZIP, and extract only:
   firmware-rak_wismeshtag-<version>.uf2
+(Stdlib-only: uses urllib, no external dependencies.)
 """
 import argparse
 import io
+import json
 import os
 import re
 import sys
+import urllib.request
+import urllib.error
 import zipfile
-from typing import Optional, Iterable
-
-try:
-    import requests
-except ImportError:
-    print("This script requires the 'requests' package. Install with: pip install requests", file=sys.stderr)
-    sys.exit(2)
+from typing import Optional, Iterable, Dict, Any
 
 API_RELEASES = "https://api.github.com/repos/meshtastic/firmware/releases"
 NRF_ARCH_PREFIX = "firmware-nrf52840-"
@@ -26,36 +24,40 @@ BOARD_PREFIX = "firmware-rak_wismeshtag-"
 BOARD_SUFFIX = ".uf2"
 
 
-def _http_get(url: str, token: Optional[str], accept: Optional[str] = None, timeout: int = 60):
+def _http_get(url: str, token: Optional[str], accept: Optional[str] = None, timeout: int = 60) -> bytes:
     headers = {}
     if accept:
         headers["Accept"] = accept
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    r = requests.get(url, headers=headers, timeout=timeout)
-    r.raise_for_status()
-    return r
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
 
 
-def list_releases(token: Optional[str], per_page: int = 20) -> Iterable[dict]:
+def list_releases(token: Optional[str], per_page: int = 20) -> Iterable[Dict[str, Any]]:
     url = f"{API_RELEASES}?per_page={per_page}"
-    r = _http_get(url, token, accept="application/vnd.github+json", timeout=30)
-    return r.json()
+    data = _http_get(url, token, accept="application/vnd.github+json", timeout=30)
+    try:
+        return json.loads(data.decode("utf-8"))
+    except Exception as e:
+        raise RuntimeError(f"Failed to decode releases JSON: {e}")
 
 
-def pick_release_by_channel(releases: Iterable[dict], channel: str, tag_override: Optional[str]) -> dict:
+def pick_release_by_channel(releases: Iterable[Dict[str, Any]], channel: str, tag_override: Optional[str]) -> Dict[str, Any]:
+    rels = list(releases)
     if tag_override:
-        for rel in releases:
+        for rel in rels:
             if rel.get("tag_name") == tag_override:
                 return rel
-        raise RuntimeError(f"Tag '{tag_override}' not found in the first {len(list(releases))} releases.")
+        raise RuntimeError(f"Tag '{tag_override}' not found in the first {len(rels)} releases.")
     if channel == "alpha":
-        for rel in releases:
+        for rel in rels:
             if rel.get("prerelease", False):
                 return rel
         raise RuntimeError("No alpha (pre-release) releases found.")
     elif channel == "stable":
-        for rel in releases:
+        for rel in rels:
             if not rel.get("prerelease", False):
                 return rel
         raise RuntimeError("No stable releases found.")
@@ -63,7 +65,7 @@ def pick_release_by_channel(releases: Iterable[dict], channel: str, tag_override
         raise ValueError("channel must be 'alpha' or 'stable'")
 
 
-def pick_nrf_zip_asset(release: dict) -> dict:
+def pick_nrf_zip_asset(release: Dict[str, Any]) -> Dict[str, Any]:
     for asset in release.get("assets", []):
         name = asset.get("name", "")
         if name.startswith(NRF_ARCH_PREFIX) and name.endswith(NRF_ARCH_SUFFIX):
@@ -79,11 +81,6 @@ def derive_version_from_zip_name(zip_name: str) -> str:
     return m.group(1)
 
 
-def download_bytes(url: str, token: Optional[str]) -> bytes:
-    r = _http_get(url, token, timeout=180)
-    return r.content
-
-
 def extract_wismeshtag_uf2_from_zip(zip_bytes: bytes, expected_version: str) -> bytes:
     target_name = f"{BOARD_PREFIX}{expected_version}{BOARD_SUFFIX}"
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
@@ -91,17 +88,15 @@ def extract_wismeshtag_uf2_from_zip(zip_bytes: bytes, expected_version: str) -> 
         if target_name in names:
             with zf.open(target_name) as f:
                 return f.read()
-        # No exact match -> show a concise diagnostic including near-misses
-        near = [n for n in names if "wismeshtag" in n or "wismesh" in n or "wis" in n]
+        near = [n for n in names if "wismeshtag" in n or "wismesh" in n or "rak" in n or n.endswith(".uf2")]
         raise RuntimeError(
-            f"Could not find {BOARD_PREFIX}*{BOARD_SUFFIX} in ZIP.\n"
+            "Could not find desired UF2 in ZIP.\n"
             f"Expected exact: {target_name}\n"
             f"Near matches: {near or 'None'}\n"
-            f"All names: {names}"
         )
 
 
-def main():
+def main() -> int:
     p = argparse.ArgumentParser(description="Download Meshtastic nRF52840 ZIP from latest alpha/stable and extract firmware-rak_wismeshtag-<version>.uf2")
     p.add_argument("--channel", choices=["alpha", "stable"], default="alpha", help="Release channel to use (default: alpha)")
     p.add_argument("--tag", help="Override tag name (e.g., v2.7.12.45f15b8). If set, --channel is ignored.")
@@ -111,7 +106,13 @@ def main():
     p.add_argument("--per-page", type=int, default=20, help="How many releases to fetch from GitHub (default: 20)")
     args = p.parse_args()
 
-    releases = list(list_releases(args.token, per_page=args.per_page))
+    try:
+        releases = list(list_releases(args.token, per_page=args.per_page))
+    except urllib.error.HTTPError as e:
+        raise SystemExit(f"[error] GitHub HTTPError: {e.code} {e.reason}")
+    except urllib.error.URLError as e:
+        raise SystemExit(f"[error] Network error: {e.reason}")
+
     if not releases:
         print("[error] No releases returned by GitHub.", file=sys.stderr)
         return 1
@@ -135,7 +136,12 @@ def main():
         return 0
 
     print("[step] Downloading ZIP...")
-    zip_bytes = download_bytes(zip_url, args.token)
+    try:
+        zip_bytes = _http_get(zip_url, args.token, timeout=180)
+    except urllib.error.HTTPError as e:
+        raise SystemExit(f"[error] Download HTTPError: {e.code} {e.reason}")
+    except urllib.error.URLError as e:
+        raise SystemExit(f"[error] Network error during download: {e.reason}")
     print(f"[ok] Downloaded {len(zip_bytes)} bytes.")
 
     print("[step] Extracting UF2...")
